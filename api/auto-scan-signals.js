@@ -12,8 +12,8 @@ const supabase = SUPABASE_KEY
 const MAX_HOLD_DAYS = 10;    // itne trading din mein exit na mile to time-exit (backtest: 7-10 din theek, 15-20 din kharab)
 const PARTIAL_AT_T1 = 0.5;   // T1 pe 50% book, baaki 50% T3 tak (SL entry pe trail)
 const COST_PCT = 0.001;      // brokerage+STT+slippage ka andaaza (0.1% round trip) — apne hisaab se badlo
-const MAX_OPEN_TOTAL = 6;     // ek saath itne se zyada open swing signals nahi
-const MAX_PER_SECTOR = 2;     // ek sector (jaise Financials) ke max itne open signals
+const MAX_OPEN_TOTAL = Infinity;  // koi limit nahi: jitne signal bante hain sab save hote hain (limit chahiye to number daalo, jaise 6)
+const MAX_PER_SECTOR = Infinity;  // ek sector ki koi limit nahi (limit chahiye to number daalo, jaise 2)
 
 // ---- EXPERIMENT (backtest ke baad): sirf LONG + 52-hafte high ke paas + volume confirm ----
 // Backtest (3 saal, 208 stocks): is filter ke saath avg R ~ +0.06 (holdout), random entry ~ -0.035.
