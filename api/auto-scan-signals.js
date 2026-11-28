@@ -9,11 +9,19 @@ const supabase = SUPABASE_KEY
   : null;
 
 // ---- Config ----
-const MAX_HOLD_DAYS = 7;     // itne trading din mein exit na mile to time-exit
+const MAX_HOLD_DAYS = 10;    // itne trading din mein exit na mile to time-exit (backtest: 7-10 din theek, 15-20 din kharab)
 const PARTIAL_AT_T1 = 0.5;   // T1 pe 50% book, baaki 50% T3 tak (SL entry pe trail)
 const COST_PCT = 0.001;      // brokerage+STT+slippage ka andaaza (0.1% round trip) — apne hisaab se badlo
 const MAX_OPEN_TOTAL = 6;     // ek saath itne se zyada open swing signals nahi
 const MAX_PER_SECTOR = 2;     // ek sector (jaise Financials) ke max itne open signals
+
+// ---- EXPERIMENT (backtest ke baad): sirf LONG + 52-hafte high ke paas + volume confirm ----
+// Backtest (3 saal, 208 stocks): is filter ke saath avg R ~ +0.06 (holdout), random entry ~ -0.035.
+// Edge chhota hai aur pakka nahi — isliye ise live tracking se parkho. Band karna ho to ONLY_LONG=false,
+// MAX_DIST_FROM_HIGH=100, MIN_VOL_RATIO=0 kar do.
+const ONLY_LONG = true;             // SHORT signal skip (delivery me short nahi hota)
+const MAX_DIST_FROM_HIGH = 10;      // close, 52-hafte ke high se max itne % neeche ho
+const MIN_VOL_RATIO = 1.5;          // aaj ka volume >= itne guna pichle ~20 din ke average ka
 
 // NIFTY 200 (approx) — daily scan list, diversified large + mid cap universe
 const NIFTY_50 = [
@@ -131,6 +139,17 @@ async function fetchMarketTrend(live = false) {
 
 const round2 = (x) => Number(x.toFixed(2));
 
+// Volume ratio — technicalAnalysis.js ke volume formula jaisa (backtest me bhi yahi tha)
+function volumeRatio(candles) {
+  const n = candles.length;
+  const vp = Math.min(20, n - 1);
+  if (vp < 1) return 0;
+  let sum = 0;
+  for (let i = n - vp; i < n - 1; i++) sum += candles[i].volume || 0;
+  const avg = sum / vp;
+  return avg > 0 ? (candles[n - 1].volume || 0) / avg : 0;
+}
+
 // ---- Ek open signal ko daily candles pe chalao ----
 // Rules: SL pehle check (same candle mein SL aur target dono ho to SL maana jata hai — conservative).
 // T1 hit -> 50% book, SL entry pe. T3 ya trail-SL ya time-exit pe poora close.
@@ -245,7 +264,7 @@ async function checkOpenSignals() {
 // total open <= MAX_OPEN_TOTAL aur ek sector ke <= MAX_PER_SECTOR.
 async function scanNewSignals(live = false) {
   const stats = {
-    scanned: 0, strongFound: 0, signalsFound: 0,
+    scanned: 0, strongRaw: 0, filteredOut: 0, strongFound: 0, signalsFound: 0,
     skippedDuplicate: 0, skippedSectorLimit: 0, skippedTotalLimit: 0,
     openAfter: 0, errors: [],
   };
@@ -265,6 +284,13 @@ async function scanNewSignals(live = false) {
 
         const analysis = analyzeStock(candles, marketTrend);
         if (analysis.error || !analysis.strongSignal) return;
+        stats.strongRaw++;
+
+        // EXPERIMENT filter: LONG + 52w high ke paas + volume confirm
+        if (ONLY_LONG && analysis.strongSignal !== 'LONG') { stats.filteredOut++; return; }
+        const dist = Number(analysis.distFromHighPct);
+        if (!(dist <= MAX_DIST_FROM_HIGH)) { stats.filteredOut++; return; }
+        if (volumeRatio(candles) < MIN_VOL_RATIO) { stats.filteredOut++; return; }
 
         const dirScore = analysis.strongSignal === 'LONG' ? analysis.longScore : analysis.shortScore;
         candidates.push({
