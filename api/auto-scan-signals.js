@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { analyzeStock, getMarketTrend } from '../src/technicalAnalysis.js';
-import { analyzeSwingV7, getMarketV7 } from '../src/pulseSwingV7.js';
+import { analyzeSwingV7, getMarketV7, CFG_BALANCED } from '../src/pulseSwingV7.js';
 
 // Service-role key sirf server (Vercel env) mein rehti hai — RLS bypass karti hai, code/GitHub mein kabhi nahi.
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://okxbdzepfzysbnxmmysx.supabase.co';
@@ -12,6 +12,8 @@ const supabase = SUPABASE_KEY
 // ---- Config ----
 // USE_V7 = true: naya PulseTrade Swing Scanner v7 (Breakout + Retest + Recovery, TradingView Pine jaisa). false = purana scanner.
 const USE_V7 = true;
+// V7_PROFILE: 'balanced' = thode zyada signal (min score 60, RS sirf score mein) | 'strict' = original sakht filters
+const V7_PROFILE = 'balanced';
 const MAX_HOLD_DAYS = USE_V7 ? 20 : 10;    // itne trading din mein exit na mile to time-exit (v7: max 20 din)
 const COST_PCT = 0.001;      // brokerage+STT+slippage ka andaaza (0.1% round trip) — apne hisaab se badlo
 const MAX_OPEN_TOTAL = Infinity;  // koi limit nahi: jitne signal bante hain sab save hote hain (limit chahiye to number daalo, jaise 6)
@@ -284,7 +286,7 @@ async function scanNewSignals(live = false) {
         const candles = await fetchCandles(symbol, USE_V7 ? '2y' : '1y', live);
         if (!candles || candles.length < (USE_V7 ? 260 : 50)) return;
 
-        const analysis = USE_V7 ? analyzeSwingV7(candles, marketTrend) : analyzeStock(candles, marketTrend);
+        const analysis = USE_V7 ? analyzeSwingV7(candles, marketTrend, V7_PROFILE === 'balanced' ? CFG_BALANCED : undefined) : analyzeStock(candles, marketTrend);
         if (USE_V7 && analysis.reject && analysis.reject !== 'No setup') {
           stats.rejects[analysis.reject] = (stats.rejects[analysis.reject] || 0) + 1;   // setup bana par filter ne roka
         }
@@ -391,4 +393,4 @@ export default async function handler(req, res) {
     resultsChecked: checkResults,
     newSignalsScan: scanResults,
   });
-      }
+}
