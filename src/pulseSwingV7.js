@@ -24,7 +24,8 @@ export const CFG = {
   crossWin: 10, volMultR: 1.3, adxMinR: 15, maxExtR: 2.5, useDiv: true, pivMaxAge: 40,   // swing low itne bars se purana na ho
   // Filters
   useWeekly: true, useMarket: true, marketMode: 'block_bearish', // 'off' | 'block_bearish' | 'bullish_only'
-  useRS: true, rsLen: 55, minTurnover: 10000000, minScore: 65,
+  useRS: true, rsAsGate: true,   // rsAsGate=false => RS sirf score mein ginti hoti hai, signal nahi rokti
+  rsLen: 55, minTurnover: 10000000, minScore: 65,
   // Entry / SL / targets
   entryMode: 'close',          // 'close' = signal candle ka close (tracking ke liye), 'stop' = high + buffer (Pine ka buy-stop)
   entryBuf: 0.05,              // buy-stop buffer (ATR x)
@@ -32,6 +33,10 @@ export const CFG = {
   rr: [2, 3, 4], rrMin: 2,
   tick: 0.05,
 };
+
+// BALANCED profile: thode zyada signal (live tracking mein 2-3 hafte test karo).
+// Mukhya filters (trend, volume, market regime, weekly, R:R, SL) wahi sakht rehte hain.
+export const CFG_BALANCED = { ...CFG, minScore: 60, rsAsGate: false, minTurnover: 5000000 };
 
 const roundTick = (x, t = CFG.tick) => Number((Math.round(x / t) * t).toFixed(2));
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -363,7 +368,7 @@ export function analyzeSwingV7(candles, market = null, cfg = CFG) {
   let reject = null;
   if (!setupId) reject = 'No setup';
   else if (!mktOk) reject = 'Market ' + (mk ? mk.regimeTxt : 'data NA');
-  else if (!rsOk) reject = 'RS weak/NA';
+  else if (cfg.rsAsGate && !rsOk) reject = 'RS weak/NA';
   else if (!liqOk) reject = 'Liquidity kam';
   else if (!riskOk) reject = 'SL wide/tight';
   else if (!roomOk) reject = 'Resistance paas';
