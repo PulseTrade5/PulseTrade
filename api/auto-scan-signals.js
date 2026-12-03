@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { analyzeStock, getMarketTrend } from '../src/technicalAnalysis.js';
+import { analyzeSwingV7, getMarketV7 } from '../src/pulseSwingV7.js';
 
 // Service-role key sirf server (Vercel env) mein rehti hai — RLS bypass karti hai, code/GitHub mein kabhi nahi.
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://okxbdzepfzysbnxmmysx.supabase.co';
@@ -9,8 +10,9 @@ const supabase = SUPABASE_KEY
   : null;
 
 // ---- Config ----
-const MAX_HOLD_DAYS = 10;    // itne trading din mein exit na mile to time-exit (backtest: 7-10 din theek, 15-20 din kharab)
-const PARTIAL_AT_T1 = 0.5;   // T1 pe 50% book, baaki 50% T3 tak (SL entry pe trail)
+// USE_V7 = true: naya PulseTrade Swing Scanner v7 (Breakout + Retest + Recovery, TradingView Pine jaisa). false = purana scanner.
+const USE_V7 = true;
+const MAX_HOLD_DAYS = USE_V7 ? 20 : 10;    // itne trading din mein exit na mile to time-exit (v7: max 20 din)
 const COST_PCT = 0.001;      // brokerage+STT+slippage ka andaaza (0.1% round trip) — apne hisaab se badlo
 const MAX_OPEN_TOTAL = Infinity;  // koi limit nahi: jitne signal bante hain sab save hote hain (limit chahiye to number daalo, jaise 6)
 const MAX_PER_SECTOR = Infinity;  // ek sector ki koi limit nahi (limit chahiye to number daalo, jaise 2)
@@ -130,6 +132,7 @@ async function fetchCandles(symbol, range = '1y', live = false) {
 // Market regime: Nifty 50-DMA ke upar = Bullish, neeche = Bearish (fail ho to null = filter off)
 async function fetchMarketTrend(live = false) {
   try {
+    if (USE_V7) return getMarketV7(await fetchCandles('^NSEI', '2y', false)); // v7: Nifty regime + RS ke liye (object)
     const candles = await fetchCandles('^NSEI', '1y', live);
     return getMarketTrend(candles);
   } catch {
@@ -150,11 +153,13 @@ function volumeRatio(candles) {
   return avg > 0 ? (candles[n - 1].volume || 0) / avg : 0;
 }
 
-// ---- Ek open signal ko daily candles pe chalao ----
+// ---- Ek open signal ko daily candles pe chalao (Pine v7 jaisa: 40/30/30 booking) ----
 // Rules: SL pehle check (same candle mein SL aur target dono ho to SL maana jata hai — conservative).
-// T1 hit -> 50% book, SL entry pe. T3 ya trail-SL ya time-exit pe poora close.
+// T1 hit -> 40% book, SL entry pe (breakeven). T2 hit -> 30% book, SL T1 pe (profit lock).
+// T3 hit -> baaki 30% book. SL / time-exit pe jo bacha ho poora close.
 // Exit price level pe (SL/target), gap ho to open pe.
 // EVAL_START
+const BOOK_T1 = 0.4, BOOK_T2 = 0.3;   // baaki (30%) T3 / SL / time-exit par
 function evaluateSignal(s, candles) {
   const dir = s.signal === 'LONG' ? 1 : -1;
   const entry = Number(s.entry_price);
@@ -177,21 +182,15 @@ function evaluateSignal(s, candles) {
   const bars = candles.filter(c => c.date > s.signal_date);
   for (const bar of bars) {
     held++;
-    let justHitT1 = false;
-
-    if (!t1Hit) {
-      if (hitDown(bar, sl)) { exit = { price: gapFill(bar, sl), reason: 'sl', date: bar.date }; break; }
-      if (hitUp(bar, t1)) { t1Hit = true; justHitT1 = true; }
-    } else if (hitDown(bar, entry)) {
-      exit = { price: gapFill(bar, entry), reason: 'trail_sl', date: bar.date };
+    // Active stop: T1 se pehle SL, T1 ke baad entry (breakeven), T2 ke baad T1 (profit lock)
+    const stop = t2Hit ? t1 : t1Hit ? entry : sl;
+    if (hitDown(bar, stop)) {
+      exit = { price: gapFill(bar, stop), reason: t2Hit ? 'lock_sl' : t1Hit ? 'trail_sl' : 'sl', date: bar.date };
       break;
     }
-
-    if (t1Hit) {
-      if (t2 && hitUp(bar, t2)) t2Hit = true;
-      if (t3 && hitUp(bar, t3)) { exit = { price: t3, reason: 't3', date: bar.date }; break; }
-    }
-
+    if (!t1Hit && hitUp(bar, t1)) t1Hit = true;
+    if (t1Hit && !t2Hit && t2 && hitUp(bar, t2)) t2Hit = true;
+    if (t1Hit && t3 && hitUp(bar, t3)) { exit = { price: t3, reason: 't3', date: bar.date }; break; }
     if (held >= MAX_HOLD_DAYS) { exit = { price: bar.close, reason: 'time_exit', date: bar.date }; break; }
   }
 
@@ -201,9 +200,9 @@ function evaluateSignal(s, candles) {
   }
 
   const legR = (p) => dir * (p - entry) / risk;
-  const grossR = t1Hit
-    ? PARTIAL_AT_T1 * legR(t1) + (1 - PARTIAL_AT_T1) * legR(exit.price)
-    : legR(exit.price);
+  const w1 = t1Hit ? BOOK_T1 : 0;
+  const w2 = t2Hit ? BOOK_T2 : 0;
+  const grossR = w1 * legR(t1) + w2 * legR(t2) + (1 - w1 - w2) * legR(exit.price);
   const r = round2(grossR - (entry * COST_PCT) / risk);
 
   return {
@@ -269,8 +268,11 @@ async function scanNewSignals(live = false) {
     openAfter: 0, errors: [],
   };
 
+  // v7 sirf CLOSED candle par signal deta hai (adhuri candle = repaint), isliye live hamesha false
+  if (USE_V7) live = false;
   const marketTrend = await fetchMarketTrend(live);
-  stats.marketTrend = marketTrend;
+  stats.marketTrend = USE_V7 ? (marketTrend ? marketTrend.regimeTxt : null) : marketTrend;
+  if (USE_V7) stats.rejects = {};
 
   const candidates = [];
   const batchSize = 10;
@@ -279,18 +281,23 @@ async function scanNewSignals(live = false) {
     await Promise.all(batch.map(async (symbol) => {
       try {
         stats.scanned++;
-        const candles = await fetchCandles(symbol, '1y', live);
-        if (!candles || candles.length < 50) return;
+        const candles = await fetchCandles(symbol, USE_V7 ? '2y' : '1y', live);
+        if (!candles || candles.length < (USE_V7 ? 260 : 50)) return;
 
-        const analysis = analyzeStock(candles, marketTrend);
+        const analysis = USE_V7 ? analyzeSwingV7(candles, marketTrend) : analyzeStock(candles, marketTrend);
+        if (USE_V7 && analysis.reject && analysis.reject !== 'No setup') {
+          stats.rejects[analysis.reject] = (stats.rejects[analysis.reject] || 0) + 1;   // setup bana par filter ne roka
+        }
         if (analysis.error || !analysis.strongSignal) return;
         stats.strongRaw++;
 
-        // EXPERIMENT filter: LONG + 52w high ke paas + volume confirm
-        if (ONLY_LONG && analysis.strongSignal !== 'LONG') { stats.filteredOut++; return; }
-        const dist = Number(analysis.distFromHighPct);
-        if (!(dist <= MAX_DIST_FROM_HIGH)) { stats.filteredOut++; return; }
-        if (volumeRatio(candles) < MIN_VOL_RATIO) { stats.filteredOut++; return; }
+        if (!USE_V7) {
+          // EXPERIMENT filter (sirf purane scanner ke liye): LONG + 52w high ke paas + volume confirm
+          if (ONLY_LONG && analysis.strongSignal !== 'LONG') { stats.filteredOut++; return; }
+          const dist = Number(analysis.distFromHighPct);
+          if (!(dist <= MAX_DIST_FROM_HIGH)) { stats.filteredOut++; return; }
+          if (volumeRatio(candles) < MIN_VOL_RATIO) { stats.filteredOut++; return; }
+        }
 
         const dirScore = analysis.strongSignal === 'LONG' ? analysis.longScore : analysis.shortScore;
         candidates.push({
@@ -384,4 +391,4 @@ export default async function handler(req, res) {
     resultsChecked: checkResults,
     newSignalsScan: scanResults,
   });
-}
+      }
