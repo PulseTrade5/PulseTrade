@@ -76,35 +76,73 @@ const SIMPLE_MIN_PRICE = 20;             // Rs 20 se sasta stock skip
 const ADMIN_EMAIL = 'prabhat3300@gmail.com';
 let _universeCache = null;
 
-async function loadUniverse() {
-  if (!ALL_NSE) return { symbols: NIFTY_50, source: 'built-in list' };
-  if (_universeCache) return _universeCache;
+// ---- Stock list ke sources (upar se neeche try hote hain, jo pehle chale wahi use hota hai) ----
+// NSE ki site aksar Vercel/server IP ko block karti hai, isliye backup sources rakhe hain.
+// Teeno fail hon tabhi 218 wali built-in list chalti hai (aur uska naam response ke "source" mein dikhta hai).
+const UNIVERSE_SOURCES = [
+  { name: 'NSE EQUITY_L.csv (saare EQ stocks)', url: 'https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', min: 500, needEq: true },
+  { name: 'Nifty Total Market (~750)', url: 'https://www.niftyindices.com/IndexConstituent/ind_niftytotalmarket_list.csv', min: 400, needEq: false },
+  { name: 'Nifty 500', url: 'https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv', min: 300, needEq: false },
+];
+
+// CSV ki ek line todo (quotes ke andar ke comma ignore karke)
+function parseCsvLine(line) {
+  const out = [];
+  let cur = '', inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') { inQ = !inQ; continue; }
+    if (ch === ',' && !inQ) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+async function fetchSymbolsFrom(src) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 10000);
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 12000);
-    const res = await fetch('https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', {
+    const res = await fetch(src.url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', Accept: 'text/csv,*/*', Referer: 'https://www.nseindia.com/' },
       signal: ctrl.signal,
     });
-    clearTimeout(t);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const lines = (await res.text()).split(/\r?\n/).filter(Boolean);
-    const head = lines[0].split(',').map(h => h.trim().toUpperCase());
+    const head = parseCsvLine(lines[0]).map(h => h.trim().toUpperCase());
     const iSym = head.indexOf('SYMBOL');
     const iSer = head.indexOf('SERIES');
-    if (iSym < 0 || iSer < 0) throw new Error('CSV format badla');
+    if (iSym < 0) throw new Error('CSV format badla');
     const syms = [];
     for (let k = 1; k < lines.length; k++) {
-      const c = lines[k].split(',');
-      if ((c[iSer] || '').trim() === 'EQ') syms.push((c[iSym] || '').trim());
+      const c = parseCsvLine(lines[k]);
+      if (src.needEq && iSer >= 0 && (c[iSer] || '').trim() !== 'EQ') continue;
+      syms.push((c[iSym] || '').trim());
     }
     const uniq = [...new Set(syms.filter(Boolean))].sort();
-    if (uniq.length < 500) throw new Error('list chhoti aayi: ' + uniq.length);
-    _universeCache = { symbols: uniq, source: 'NSE EQUITY_L.csv' };
-    return _universeCache;
-  } catch (e) {
-    return { symbols: NIFTY_50, source: 'fallback 218 list (NSE list nahi mili: ' + e.message + ')' };
+    if (uniq.length < src.min) throw new Error('list chhoti aayi: ' + uniq.length);
+    return uniq;
+  } finally {
+    clearTimeout(t);
   }
+}
+
+async function loadUniverse() {
+  if (!ALL_NSE) return { symbols: NIFTY_50, source: 'built-in list' };
+  if (_universeCache) return _universeCache;
+  const fails = [];
+  for (const src of UNIVERSE_SOURCES) {
+    try {
+      const symbols = await fetchSymbolsFrom(src);
+      _universeCache = { symbols, source: src.name };
+      console.log('[auto-scan] universe:', src.name, symbols.length);
+      return _universeCache;
+    } catch (e) {
+      fails.push(`${src.name}: ${e.message}`);
+    }
+  }
+  console.log('[auto-scan] universe FALLBACK 218 list —', fails.join(' | '));
+  return { symbols: NIFTY_50, source: 'fallback 218 list (sab sources fail: ' + fails.join(' | ') + ')' };
 }
 
 // Agla tukda khud trigger karo (sirf request bhejni hai, jawab ka wait nahi)
@@ -114,7 +152,7 @@ async function triggerNext(req, chunk, size) {
     const url = `https://${host}/api/auto-scan-signals?mode=all&chunk=${chunk}&size=${size}&chain=1`;
     const headers = process.env.CRON_SECRET ? { authorization: `Bearer ${process.env.CRON_SECRET}` } : {};
     const ctrl = new AbortController();
-    setTimeout(() => ctrl.abort(), 1500);
+    setTimeout(() => ctrl.abort(), 3000);
     await fetch(url, { headers, signal: ctrl.signal }).catch(() => {});
   } catch { /* ignore */ }
 }
