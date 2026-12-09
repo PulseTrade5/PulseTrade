@@ -68,6 +68,71 @@ const NIFTY_50 = [
   'TTKPRESTIG', 'VGUARD', 'VINATIORGA', 'WHIRLPOOL', 'ZFCVINDIA',
 ];
 
+// ---- NSE ke saare stocks scan karne ka setup ----
+const ALL_NSE = true;                    // true: NSE ke saare EQ stocks (~2000+) | false: sirf upar wali 218 list
+const CHUNK_SIZE = 150;                  // ek baar me itne stock (Vercel 60 sec limit ki wajah se tukdon me scan)
+const SIMPLE_MIN_TURNOVER = 10000000;    // roz ka avg turnover (close x volume, 20 din) kam se kam Rs 1 Crore — isse kam = illiquid, skip
+const SIMPLE_MIN_PRICE = 20;             // Rs 20 se sasta stock skip
+const ADMIN_EMAIL = 'prabhat3300@gmail.com';
+let _universeCache = null;
+
+async function loadUniverse() {
+  if (!ALL_NSE) return { symbols: NIFTY_50, source: 'built-in list' };
+  if (_universeCache) return _universeCache;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 12000);
+    const res = await fetch('https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', Accept: 'text/csv,*/*', Referer: 'https://www.nseindia.com/' },
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const lines = (await res.text()).split(/\r?\n/).filter(Boolean);
+    const head = lines[0].split(',').map(h => h.trim().toUpperCase());
+    const iSym = head.indexOf('SYMBOL');
+    const iSer = head.indexOf('SERIES');
+    if (iSym < 0 || iSer < 0) throw new Error('CSV format badla');
+    const syms = [];
+    for (let k = 1; k < lines.length; k++) {
+      const c = lines[k].split(',');
+      if ((c[iSer] || '').trim() === 'EQ') syms.push((c[iSym] || '').trim());
+    }
+    const uniq = [...new Set(syms.filter(Boolean))].sort();
+    if (uniq.length < 500) throw new Error('list chhoti aayi: ' + uniq.length);
+    _universeCache = { symbols: uniq, source: 'NSE EQUITY_L.csv' };
+    return _universeCache;
+  } catch (e) {
+    return { symbols: NIFTY_50, source: 'fallback 218 list (NSE list nahi mili: ' + e.message + ')' };
+  }
+}
+
+// Agla tukda khud trigger karo (sirf request bhejni hai, jawab ka wait nahi)
+async function triggerNext(req, chunk, size) {
+  try {
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const url = `https://${host}/api/auto-scan-signals?mode=all&chunk=${chunk}&size=${size}&chain=1`;
+    const headers = process.env.CRON_SECRET ? { authorization: `Bearer ${process.env.CRON_SECRET}` } : {};
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 1500);
+    await fetch(url, { headers, signal: ctrl.signal }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+// Cron secret ya admin ka login token — dono chalte hain
+async function isAuthorized(req) {
+  if (!process.env.CRON_SECRET) return true;
+  const h = req.headers['authorization'] || '';
+  if (h === `Bearer ${process.env.CRON_SECRET}`) return true;
+  if (supabase && h.startsWith('Bearer ')) {
+    try {
+      const { data } = await supabase.auth.getUser(h.slice(7));
+      if (data?.user?.email === ADMIN_EMAIL) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
 // Sector map — ek sector ke saare stocks ek saath girte hain, isliye max MAX_PER_SECTOR open signals
 const SECTORS = {
   Financials: ['HDFCBANK', 'ICICIBANK', 'KOTAKBANK', 'AXISBANK', 'SBIN', 'INDUSINDBK', 'BANKBARODA', 'PNB', 'CANBK', 'IDFCFIRSTB', 'FEDERALBNK', 'BANDHANBNK', 'RBLBANK', 'YESBANK', 'CUB', 'BAJFINANCE', 'BAJAJFINSV', 'CHOLAFIN', 'MUTHOOTFIN', 'MANAPPURAM', 'LICHSGFIN', 'PFC', 'RECLTD', 'SBICARD', 'SUNDARMFIN', 'ABCAPITAL', 'IBULHSGFIN', 'CANFINHOME', 'PEL', 'HDFCAMC', 'MFSL', 'L&TFH', 'TATAINVEST', 'SBILIFE', 'HDFCLIFE', 'ICICIGI', 'ICICIPRULI'],
@@ -267,7 +332,7 @@ async function checkOpenSignals() {
 // NIFTY 200 scan karke naye signals banao — batch mein.
 // Pehle saare strong signals ikattha hote hain, phir score se rank karke limits ke andar hi save hote hain:
 // total open <= MAX_OPEN_TOTAL aur ek sector ke <= MAX_PER_SECTOR.
-async function scanNewSignals(live = false) {
+async function scanNewSignals(live = false, symbols = NIFTY_50) {
   const stats = {
     scanned: 0, strongRaw: 0, filteredOut: 0, strongFound: 0, signalsFound: 0,
     skippedDuplicate: 0, skippedSectorLimit: 0, skippedTotalLimit: 0,
@@ -282,13 +347,23 @@ async function scanNewSignals(live = false) {
 
   const candidates = [];
   const batchSize = 10;
-  for (let i = 0; i < NIFTY_50.length; i += batchSize) {
-    const batch = NIFTY_50.slice(i, i + batchSize);
+  for (let i = 0; i < symbols.length; i += batchSize) {
+    const batch = symbols.slice(i, i + batchSize);
     await Promise.all(batch.map(async (symbol) => {
       try {
         stats.scanned++;
         const candles = await fetchCandles(symbol, USE_V7 ? '2y' : '1y', live);
         if (!candles || candles.length < (USE_V7 ? 260 : 50)) return;
+
+        if (USE_SIMPLE) {
+          // Illiquid / penny stock ke signal kaam ke nahi — skip
+          const tail = candles.slice(-20);
+          const turnover = tail.reduce((a, c) => a + (c.close || 0) * (c.volume || 0), 0) / tail.length;
+          if (!(candles[candles.length - 1].close >= SIMPLE_MIN_PRICE) || turnover < SIMPLE_MIN_TURNOVER) {
+            stats.illiquid = (stats.illiquid || 0) + 1;
+            return;
+          }
+        }
 
         const analysis = USE_SIMPLE ? analyzeSimple(candles) : USE_V7 ? analyzeSwingV7(candles, marketTrend, V7_PROFILE === 'balanced' ? CFG_BALANCED : undefined) : analyzeStock(candles, marketTrend);
         if (USE_V7 && analysis.reject && analysis.reject !== 'No setup') {
@@ -313,7 +388,8 @@ async function scanNewSignals(live = false) {
           score: (Number(dirScore) || 0) * 1000 + (Number(analysis.adx) || 0),
         });
       } catch (e) {
-        stats.errors.push(`${symbol}: ${e.message}`);
+        stats.errorCount = (stats.errorCount || 0) + 1;
+        if (stats.errors.length < 10) stats.errors.push(`${symbol}: ${e.message}`);
       }
     }));
   }
@@ -370,8 +446,7 @@ export const config = {
 };
 
 export default async function handler(req, res) {
-  const authHeader = req.headers['authorization'];
-  if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!(await isAuthorized(req))) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
@@ -387,9 +462,29 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, mode: 'scan', date: today, newSignalsScan: scanOnly });
   }
 
+  // ?mode=all&chunk=N -> NSE ke saare stocks, 150-150 ke tukdon me (chain=1 ho to agla tukda khud chalta hai)
+  if (req.query?.mode === 'all') {
+    const chunk = Math.max(0, parseInt(req.query.chunk || '0', 10) || 0);
+    const size = Math.min(300, Math.max(20, parseInt(req.query.size || String(CHUNK_SIZE), 10) || CHUNK_SIZE));
+    const uni = await loadUniverse();
+    const chunks = Math.ceil(uni.symbols.length / size);
+    const part = uni.symbols.slice(chunk * size, (chunk + 1) * size);
+    const stats = part.length ? await scanNewSignals(false, part) : null;
+    if (req.query.chain === '1' && chunk + 1 < chunks) await triggerNext(req, chunk + 1, size);
+    return res.status(200).json({ success: true, mode: 'all', date: today, chunk, chunks, total: uni.symbols.length, source: uni.source, newSignalsScan: stats });
+  }
+
   // Default (4 PM): pehle purane open signals (SL/target/time-exit), phir naye signals
   const checkResults = await checkOpenSignals();
-  const scanResults = await scanNewSignals();
+  let scanResults;
+  if (USE_SIMPLE && ALL_NSE) {
+    const uni = await loadUniverse();
+    scanResults = await scanNewSignals(false, uni.symbols.slice(0, CHUNK_SIZE));
+    scanResults.universe = { total: uni.symbols.length, source: uni.source };
+    if (uni.symbols.length > CHUNK_SIZE) await triggerNext(req, 1, CHUNK_SIZE);
+  } else {
+    scanResults = await scanNewSignals();
+  }
 
   return res.status(200).json({
     success: true,
