@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { analyzeStock, getMarketTrend } from '../src/technicalAnalysis.js';
 import { analyzeSwingV7, getMarketV7, CFG_BALANCED } from '../src/pulseSwingV7.js';
+import { analyzeSimple } from '../src/pulseSimple.js';
 
 // Service-role key sirf server (Vercel env) mein rehti hai — RLS bypass karti hai, code/GitHub mein kabhi nahi.
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://okxbdzepfzysbnxmmysx.supabase.co';
@@ -12,6 +13,9 @@ const supabase = SUPABASE_KEY
 // ---- Config ----
 // USE_V7 = true: naya PulseTrade Swing Scanner v7 (Breakout + Retest + Recovery, TradingView Pine jaisa). false = purana scanner.
 const USE_V7 = true;
+// USE_SIMPLE = true: TradingView Pine "PulseTrade SR + Trend Pro" wala simple logic (zone breakout + EMA + volume, 2nd swing).
+// Isme koi ADX / Nifty regime / RS / 52w-high ka sakht filter nahi hai. false = purana v7 (tight) scanner.
+const USE_SIMPLE = true;
 // V7_PROFILE: 'balanced' = thode zyada signal (min score 60, RS sirf score mein) | 'strict' = original sakht filters
 const V7_PROFILE = 'balanced';
 const MAX_HOLD_DAYS = USE_V7 ? 20 : 10;    // itne trading din mein exit na mile to time-exit (v7: max 20 din)
@@ -272,8 +276,8 @@ async function scanNewSignals(live = false) {
 
   // v7 sirf CLOSED candle par signal deta hai (adhuri candle = repaint), isliye live hamesha false
   if (USE_V7) live = false;
-  const marketTrend = await fetchMarketTrend(live);
-  stats.marketTrend = USE_V7 ? (marketTrend ? marketTrend.regimeTxt : null) : marketTrend;
+  const marketTrend = USE_SIMPLE ? null : await fetchMarketTrend(live);
+  stats.marketTrend = USE_SIMPLE ? 'n/a (Pine simple logic)' : USE_V7 ? (marketTrend ? marketTrend.regimeTxt : null) : marketTrend;
   if (USE_V7) stats.rejects = {};
 
   const candidates = [];
@@ -286,7 +290,7 @@ async function scanNewSignals(live = false) {
         const candles = await fetchCandles(symbol, USE_V7 ? '2y' : '1y', live);
         if (!candles || candles.length < (USE_V7 ? 260 : 50)) return;
 
-        const analysis = USE_V7 ? analyzeSwingV7(candles, marketTrend, V7_PROFILE === 'balanced' ? CFG_BALANCED : undefined) : analyzeStock(candles, marketTrend);
+        const analysis = USE_SIMPLE ? analyzeSimple(candles) : USE_V7 ? analyzeSwingV7(candles, marketTrend, V7_PROFILE === 'balanced' ? CFG_BALANCED : undefined) : analyzeStock(candles, marketTrend);
         if (USE_V7 && analysis.reject && analysis.reject !== 'No setup') {
           stats.rejects[analysis.reject] = (stats.rejects[analysis.reject] || 0) + 1;   // setup bana par filter ne roka
         }
