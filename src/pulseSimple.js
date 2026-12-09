@@ -1,4 +1,4 @@
-PulseTrade Simple Scanner — TradingView Pine "PulseTrade SR + Trend Pro" ka JS port.
+// PulseTrade Simple Scanner — TradingView Pine "PulseTrade SR + Trend Pro" ka JS port.
 // Daily candles par chalta hai. Signal sirf CLOSED candle par (repaint nahi).
 //
 // Setups (Pine jaisa):
@@ -224,4 +224,4 @@ export function analyzeSimple(candles, cfg = CFG_SIMPLE) {
   if (last.resBreak && !last.bull) reject = 'Breakout par EMA trend bearish';
   else if (last.resBreak && last.bull && !last.volOk) reject = 'Breakout par volume kam';
   return { strongSignal: null, reject };
-      }
+}
