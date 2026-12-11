@@ -159,16 +159,19 @@ async function triggerNext(req, chunk, size) {
 
 // Cron secret ya admin ka login token — dono chalte hain
 async function isAuthorized(req) {
-  if (!process.env.CRON_SECRET) return true;
+  if (!process.env.CRON_SECRET) return { ok: true };
   const h = req.headers['authorization'] || '';
-  if (h === `Bearer ${process.env.CRON_SECRET}`) return true;
-  if (supabase && h.startsWith('Bearer ')) {
-    try {
-      const { data } = await supabase.auth.getUser(h.slice(7));
-      if (data?.user?.email === ADMIN_EMAIL) return true;
-    } catch { /* ignore */ }
+  if (h === `Bearer ${process.env.CRON_SECRET}`) return { ok: true };
+  if (!h.startsWith('Bearer ')) return { ok: false, reason: 'login token nahi mila (logout karke dobara login karo)' };
+  if (!supabase) return { ok: false, reason: 'SUPABASE_SERVICE_ROLE_KEY Vercel mein missing hai' };
+  try {
+    const { data, error } = await supabase.auth.getUser(h.slice(7));
+    if (error || !data?.user) return { ok: false, reason: 'login token invalid/expire: ' + (error?.message || 'user nahi mila') };
+    if (data.user.email === ADMIN_EMAIL) return { ok: true };
+    return { ok: false, reason: 'email match nahi hua: ' + data.user.email };
+  } catch (e) {
+    return { ok: false, reason: 'auth check fail: ' + e.message };
   }
-  return false;
 }
 
 // Sector map — ek sector ke saare stocks ek saath girte hain, isliye max MAX_PER_SECTOR open signals
@@ -484,8 +487,9 @@ export const config = {
 };
 
 export default async function handler(req, res) {
-  if (!(await isAuthorized(req))) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  const auth = await isAuthorized(req);
+  if (!auth.ok) {
+    return res.status(401).json({ error: 'Unauthorized — ' + auth.reason });
   }
 
   if (!supabase) {
