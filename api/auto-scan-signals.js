@@ -71,8 +71,8 @@ const NIFTY_50 = [
 // ---- NSE ke saare stocks scan karne ka setup ----
 const ALL_NSE = true;                    // true: NSE ke saare EQ stocks (~2000+) | false: sirf upar wali 218 list
 const CHUNK_SIZE = 150;                  // ek baar me itne stock (Vercel 60 sec limit ki wajah se tukdon me scan)
-const SIMPLE_MIN_TURNOVER = 10000000;    // roz ka avg turnover (close x volume, 20 din) kam se kam Rs 1 Crore — isse kam = illiquid, skip
-const SIMPLE_MIN_PRICE = 20;             // Rs 20 se sasta stock skip
+const SIMPLE_MIN_TURNOVER = 100000000;   // roz ka avg turnover (close x volume, 20 din) kam se kam Rs 10 Crore — isse kam = illiquid/penny, skip
+const SIMPLE_MIN_PRICE = 100;            // Rs 100 se sasta stock skip (penny stock nahi chahiye)
 const ADMIN_EMAIL = 'prabhat3300@gmail.com';
 let _universeCache = null;
 
