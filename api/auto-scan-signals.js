@@ -5,7 +5,7 @@ import { analyzeSimple } from '../src/pulseSimple.js';
 
 // Service-role key sirf server (Vercel env) mein rehti hai — RLS bypass karti hai, code/GitHub mein kabhi nahi.
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://okxbdzepfzysbnxmmysx.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 const supabase = SUPABASE_KEY
   ? createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } })
   : null;
